@@ -1,4 +1,5 @@
 import { rowsFromCmcPage } from "./cmc-page";
+import { decodeGetBars } from "./get-bars";
 import type {
   CmcRow,
   DexRow,
@@ -124,6 +125,8 @@ function queryParam(raw: string, key: string): string {
 }
 
 export function parseDexTarget(query: string): DexTarget | null {
+  const rpc = decodeGetBars(query);
+  if (rpc) return rpc;
   const details = query.match(/\/dex\/pair-details\/v\d+\/([^/?#]+)\/([^/?#]+)/i);
   if (details) return { chain: details[1], pair: details[2] };
   const bars = query.match(/\/dex\/chart\/.*?\/([^/]+)\/bars\/([^/?#]+)\/([^/?#]+)/i);
@@ -172,11 +175,13 @@ function parseCmcTarget(query: string): { slug?: string; id?: string } {
 // solamm). DexScreener's own embed page carries it, in the pair data it
 // renders from:
 //   "pair":{"type":{"case":"typeAMM","value":{"a":"solamm",…}},…,"dexId":"orca"
+// Each object may open with a "$typeName" of its own.
 // so that is read instead of guessed. No hard mapping (CLAUDE.md): if the page
 // cannot be read, the column stays blank and the extension's chart hit fills
 // it later.
 
-const EMBED_ADAPTER_RE = /"pair":\{"type":\{"case":"[A-Za-z]+","value":\{"a":"([a-z0-9._-]+)"/g;
+const EMBED_ADAPTER_RE =
+  /"pair":\{(?:"\$typeName":"[^"]*",)?"type":\{"case":"[A-Za-z0-9]+","value":\{(?:"\$typeName":"[^"]*",)?"a":"([a-z0-9._-]+)"/g;
 
 /** The chart adapter for `pool`, as DexScreener's embed page states it. */
 export function chartAdapterFromEmbed(html: string, pool: string): string {
@@ -185,7 +190,7 @@ export function chartAdapterFromEmbed(html: string, pool: string): string {
   for (const m of html.matchAll(EMBED_ADAPTER_RE)) {
     // The page can list related pairs too: only take the block that names
     // this pool, a little way after the adapter.
-    const block = html.slice(m.index, m.index + 600).toLowerCase();
+    const block = html.slice(m.index, m.index + 1200).toLowerCase();
     if (block.includes(want)) return m[1];
   }
   return "";

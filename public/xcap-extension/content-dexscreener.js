@@ -39,6 +39,7 @@ var __XCAP_EXTENSION = true;
     }
 
     const RE = /\/dex\/chart\/.*?\/([^\/]+)\/bars\/([^\/]+)\/([^\/?#]+)/;
+    const GET_BARS_RE = /\/dex_feed\.PublicService\/GetBars$/;
     const DETAIL_RE = /\/pair-details\//i;
     const MONO = '"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,"Leelawadee UI",Thonburi,"Noto Sans Thai",monospace';
     const SANS = '"Instrument Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI","Leelawadee UI",Thonburi,"Noto Sans Thai",sans-serif';
@@ -83,9 +84,59 @@ var __XCAP_EXTENSION = true;
     }
     let target = currentTarget();
 
+    // The chart now asks for bars over Connect RPC, with the chain, adapter,
+    // pool and quote packed in a base64 protobuf `message` (fields 1-4).
+    // Keep in step with src/lib/get-bars.ts.
+    function decodeGetBars(u) {
+        if (!GET_BARS_RE.test(u.pathname)) return null;
+        try {
+            const b64 = (u.searchParams.get('message') || '')
+                .replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+            const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            const text = {}, nums = {};
+            let i = 0;
+            const varint = () => {
+                let n = 0, scale = 1;
+                for (;;) {
+                    if (i >= bytes.length) throw new Error('truncated message');
+                    const b = bytes[i++];
+                    n += (b & 127) * scale;
+                    if (b < 128) return n;
+                    scale *= 128;
+                }
+            };
+            while (i < bytes.length) {
+                const tag = varint(), wire = tag % 8, field = Math.floor(tag / 8);
+                if (wire === 0) nums[field] = varint();
+                else if (wire === 1) i += 8;
+                else if (wire === 5) i += 4;
+                else if (wire === 2) {
+                    const len = varint();
+                    if (i + len > bytes.length) throw new Error('truncated message');
+                    text[field] = new TextDecoder().decode(bytes.subarray(i, i + len));
+                    i += len;
+                } else return null;
+            }
+            if (!text[1] || !text[2] || !text[3]) return null;
+            return {
+                protocol: text[2],
+                chain: text[1],
+                poolAddress: text[3],
+                quoteToken: text[4] || '',
+                csValue: null,      // no field seen carrying it
+                rawUrl: u.href,
+                cleanedUrl: u.href, // nothing to strip: it is all in the message
+                hasAbn: false,
+                cb: nums[12] || 0
+            };
+        } catch (e) { return null; }
+    }
+
     function parse(raw) {
         let u;
         try { u = new URL(raw, location.origin); } catch (e) { return null; }
+        const rpc = decodeGetBars(u);
+        if (rpc) return rpc;
         const m = u.pathname.match(RE);
         if (!m) return null;
 
@@ -147,7 +198,7 @@ var __XCAP_EXTENSION = true;
 
     // Every bars request, repeats included, for the page's console.
     function forwardBars(raw) {
-        if (!IN_FRAME || !raw || !RE.test(String(raw))) return;
+        if (!IN_FRAME || !raw || !parse(String(raw))) return;
         try {
             window.parent.postMessage({ source: 'xcap', type: 'net', url: String(raw) }, '*');
         } catch (e) { /* ignore */ }
